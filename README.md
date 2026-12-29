@@ -5,6 +5,8 @@ A small, Kafka-like distributed log I'm building in Java to learn how Kafka work
 **Phase 1** follows [build-your-own-kafka](https://github.com/buildthingsuseful/build-your-own-kafka)
 and its [companion article](https://medium.com/@buildthingsuseful/building-your-own-kafka-like-system-from-scratch-a-step-by-step-guide-d3c5f0a303c0).
 **Phase 2 and later** fix the shortcuts that guide takes and add features real Kafka has.
+One deliberate change from the start: the guide uses ZooKeeper, but mini-kafka uses a **KRaft-style**
+Raft metadata quorum instead, as Kafka has since 3.x.
 
 ---
 
@@ -12,18 +14,19 @@ and its [companion article](https://medium.com/@buildthingsuseful/building-your-
 
 - **Brokers** store topics split into **partitions**. Each partition is an append-only log on disk.
 - **Producers** send messages to the partition leader. **Consumers** fetch messages by offset.
-- **ZooKeeper** handles broker membership, controller election and topic metadata.
+- A **KRaft-style controller quorum** (Raft) handles broker membership, controller election and topic metadata. No ZooKeeper.
 - **Replication**: the leader pushes each new message to its follower brokers.
 
 ```
-            ┌────────────┐
-            │ ZooKeeper  │  /brokers  /controller  /topics/<t>/partitions/<p>
-            └─────┬──────┘
-      ┌───────────┼───────────┐
- ┌────▼───┐  ┌────▼───┐  ┌────▼───┐
- │Broker 1│  │Broker 2│  │Broker 3│   (one of them is the controller)
- │ (ctrl) │  │        │  │        │
- └────▲───┘  └────▲───┘  └────────┘
+     ┌──────────────────────────────────────┐
+     │ Controller quorum (Raft)             │  metadata log: brokers, topics,
+     │  ctrl 1 (leader)   ctrl 2   ctrl 3   │  partitions, leaders
+     └──────────────────┬───────────────────┘
+      ┌─────────────────┼─────────────────┐
+ ┌────▼───┐        ┌────▼───┐        ┌────▼───┐
+ │Broker 1│        │Broker 2│        │Broker 3│   register, heartbeat,
+ │        │        │        │        │        │   fetch metadata log
+ └────▲───┘        └────▲───┘        └────────┘
       │ produce   │ fetch
  ┌────┴───┐  ┌────┴───┐
  │Producer│  │Consumer│
@@ -36,8 +39,12 @@ On-disk layout for each partition: `data/<brokerId>/<topic>/<partition>/<baseOff
 
 ```
 src/main/java/com/minikafka/
-  broker/   Broker, Partition (log + index), Protocol, ZookeeperClient, BrokerInfo
-  client/   Client (metadata + routing), Producer, Consumer
+  common/
+    protocol/   Protocol (wire format, framing)
+    model/      BrokerInfo, TopicMetadata, PartitionMetadata, *Result
+  broker/       Broker, Partition (log + index)
+  controller/   Raft quorum, metadata log, broker registration
+  client/       Client (metadata + routing), Producer, Consumer
 src/test/java/...  unit + integration tests
 ```
 
@@ -45,20 +52,19 @@ src/test/java/...  unit + integration tests
 
 - Java 21 (the guide targets 11; anything 11 or newer works)
 - Maven 3.9+
-- ZooKeeper 3.8.x running on `localhost:2181` (in Phase 3 this gets replaced by KRaft-style metadata)
+- No external services: the metadata quorum runs inside mini-kafka itself
 
 ## Build & run
 
 ```shell
 mvn clean package
 
-# ZooKeeper (zk.cfg: tickTime=2000, dataDir=./zk-data, clientPort=2181)
-zkServer.cmd zk.cfg        # Windows; use zkServer.sh on macOS/Linux
-
-# Three brokers, each in its own terminal
-java -cp target/mini-kafka-1.0-SNAPSHOT.jar com.minikafka.broker.Broker 1 localhost 9091 2181
-java -cp target/mini-kafka-1.0-SNAPSHOT.jar com.minikafka.broker.Broker 2 localhost 9092 2181
-java -cp target/mini-kafka-1.0-SNAPSHOT.jar com.minikafka.broker.Broker 3 localhost 9093 2181
+# Three nodes, each in its own terminal. Each one runs a broker and a controller
+# (KRaft "combined" mode). The last argument lists the controller quorum voters.
+# The exact CLI is still to be decided: see docs/plans/02-kraft-metadata.md.
+java -cp target/mini-kafka-1.0-SNAPSHOT.jar com.minikafka.broker.Broker 1 localhost 9091 1@localhost:9191,2@localhost:9192,3@localhost:9193
+java -cp target/mini-kafka-1.0-SNAPSHOT.jar com.minikafka.broker.Broker 2 localhost 9092 1@localhost:9191,2@localhost:9192,3@localhost:9193
+java -cp target/mini-kafka-1.0-SNAPSHOT.jar com.minikafka.broker.Broker 3 localhost 9093 1@localhost:9191,2@localhost:9192,3@localhost:9193
 
 # Produce and consume
 java -cp target/mini-kafka-1.0-SNAPSHOT.jar com.minikafka.client.Producer localhost 9091 test-topic
@@ -71,8 +77,8 @@ java -cp target/mini-kafka-1.0-SNAPSHOT.jar com.minikafka.client.Consumer localh
 
 ### Phase 1: Follow the guide
 - [ ] Project setup (Maven, jar packaging, shade plugin)
-- [ ] Wire protocol (`Protocol`)
-- [ ] ZooKeeper integration (`ZookeeperClient`)
+- [ ] Wire protocol (`Protocol`): see [docs/plans/01-protocol.md](docs/plans/01-protocol.md)
+- [ ] KRaft-style metadata quorum instead of the guide's ZooKeeper: see [docs/plans/02-kraft-metadata.md](docs/plans/02-kraft-metadata.md)
 - [ ] Storage layer (`Partition`: segments, `.log` + `.index`)
 - [ ] Broker (accept loop, produce/fetch/metadata/create-topic, controller election, replication)
 - [ ] Client library, Producer, Consumer
@@ -86,7 +92,7 @@ Bugs and shortcuts in the guide's code (see [Notes on the guide](#notes-on-the-g
 - [ ] Rebuild or truncate a corrupt log tail on startup (CRC per record)
 - [ ] Followers write at the offset the leader sends, and reject gaps
 - [ ] Reassign partitions properly when a broker dies (choose the new leader from the replicas)
-- [ ] JUnit tests: log, protocol round-trips, and an embedded-ZK integration test
+- [ ] JUnit tests: log, protocol round-trips, and a multi-node integration test
 
 ### Phase 3: Real Kafka concepts
 - [ ] **acks = 0 / 1 / all**, the **ISR** (in-sync replicas) and the **high watermark**
@@ -103,7 +109,6 @@ Bugs and shortcuts in the guide's code (see [Notes on the guide](#notes-on-the-g
 - [ ] **Idempotent producer** (producer ID + sequence numbers)
 
 ### Phase 4: Stretch goals
-- [ ] Replace ZooKeeper with a **KRaft-style Raft metadata quorum**
 - [ ] Non-blocking NIO reactor (a selector loop instead of one thread per connection)
 - [ ] Transactions and exactly-once delivery
 - [ ] Metrics (throughput, latency, replica lag) and a benchmark harness

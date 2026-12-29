@@ -40,7 +40,6 @@ build/
 .DS_Store
 ### mini-kafka runtime data ###
 data/
-zk-data/
 *.log
 .idea/workspace.xml
 dependency-reduced-pom.xml
