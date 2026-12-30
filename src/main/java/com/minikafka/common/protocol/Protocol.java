@@ -1,11 +1,6 @@
 package com.minikafka.common.protocol;
 
-import com.minikafka.common.model.BrokerInfo;
-import com.minikafka.common.model.FetchResult;
-import com.minikafka.common.model.MetadataResult;
-import com.minikafka.common.model.PartitionMetadata;
-import com.minikafka.common.model.ProduceResult;
-import com.minikafka.common.model.TopicMetadata;
+import com.minikafka.common.model.*;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -204,6 +199,57 @@ public class Protocol {
         buffer.flip();
         return buffer;
     }
+
+    // ---------------------------------------------------------------------
+    // Request decoders (server side).
+    //
+    // Convention: the broker's dispatcher reads the request type byte to pick
+    // a decoder, so each decoder starts at the first field after it. Each one
+    // reads the same fields, in the same order, as its encoder writes them.
+    // Malformed input throws IllegalArgumentException or BufferUnderflowException.
+    // ---------------------------------------------------------------------
+
+    /** Decodes the body of a {@link #PRODUCE} request: topic, partition, message. */
+    public static ProduceRequest decodeProduceRequest(ByteBuffer buffer) {
+        String topic = readString(buffer);
+        int partition = buffer.getInt();
+        byte[] message = readBytes(buffer);
+        return new ProduceRequest(topic, partition, message);
+    }
+
+    /** Decodes the body of a {@link #FETCH} request: topic, partition, offset, maxBytes. */
+    public static FetchRequest decodeFetchRequest(ByteBuffer buffer) {
+        String topic = readString(buffer);
+        int partition = buffer.getInt();
+        long offset = buffer.getLong();
+        int maxBytes = buffer.getInt();
+        return new FetchRequest(topic, partition, offset, maxBytes);
+    }
+
+    /** Decodes the body of a {@link #CREATE_TOPIC} request: topic, numPartitions, replicationFactor. */
+    public static CreateTopicRequest decodeCreateTopicRequest(ByteBuffer buffer) {
+        String topic = readString(buffer);
+        int numPartitions = buffer.getInt();
+        short replicationFactor = buffer.getShort();
+        return new CreateTopicRequest(topic, numPartitions, replicationFactor);
+    }
+
+    /** Decodes the body of a {@link #REPLICATE} request: topic, partition, offset, message. */
+    public static ReplicateRequest decodeReplicationRequest(ByteBuffer buffer) {
+        String topic = readString(buffer);
+        int partition = buffer.getInt();
+        long offset = buffer.getLong();
+        byte[] message = readBytes(buffer);
+        return new ReplicateRequest(topic, partition, offset, message);
+    }
+
+    /** Decodes the body of a {@link #TOPIC_NOTIFICATION}: the topic name. */
+    public static String decodeTopicNotification(ByteBuffer buffer) {
+        return readString(buffer);
+    }
+
+    // METADATA requests have no body: the type byte is the whole request.
+
 
     /** Reads a short length prefix followed by that many UTF-8 bytes. */
     private static String readString(ByteBuffer buffer) {
