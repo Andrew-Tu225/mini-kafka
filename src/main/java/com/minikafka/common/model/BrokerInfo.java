@@ -1,7 +1,7 @@
 package com.minikafka.common.model;
 
-/*
-    Information about a broker in a mini-kafka cluster
+/**
+ * Information about a broker in a mini-kafka cluster
  */
 public class BrokerInfo {
     private final int id;
