@@ -1,6 +1,7 @@
 # Plan 01: Finish the wire protocol layer
 
-**Status:** client encoders/decoders and server request decoders done, with tests. Response encoders/decoders done, with tests.
+**Status:** all client and broker messages, error codes and socket helpers done, with tests. Only `REPLICATE_ACK` is
+open, and it may be dropped (section 5).
 
 ## Where it stands
 
@@ -33,8 +34,8 @@ Framing (`frame()`: a 4-byte size, then the payload) and the length-checked read
 - [x] Add a `writeString(ByteBuffer, String)` helper to match `readString`, and use it in every encoder.
 - [x] Rename the parameter `numPartitions` → `partition` in `encodeReplicationRequest`, and `maxByte` → `maxBytes`.
 - [x] Make `Protocol` `final` with a private constructor.
-- [ ] Move the error message types to an `ErrorCode` enum (e.g. `UNKNOWN_TOPIC`, `NOT_LEADER`,
-      `TOPIC_ALREADY_EXISTS`, `INVALID_REPLICATION_FACTOR`, `OFFSET_OUT_OF_RANGE`), sent as a `short` before the message text.
+- [x] `ErrorCode` enum in `common.model`, sent as a `short` before the message text in `ERROR_RESPONSE`.
+      Codes a client doesn't recognise decode as `UNKNOWN`.
 - [ ] Optional: turn the request type constants into an `ApiKey` enum with explicit wire IDs.
 
 ### 2. Broker side: request decoders
@@ -50,7 +51,7 @@ Each one has to write exactly the fields its decoder reads, in the same order.
 - [x] `encodeFetchResponse(long baseOffset, byte[][] messages)` (see "Decided: offsets in the Fetch response" below)
 - [x] `encodeMetadataResponse(List<BrokerInfo>, List<TopicMetadata>)`
 - [x] `encodeCreateTopicResponse(byte status)` and `decodeCreateTopicResponse` (failures use `ERROR_RESPONSE`)
-- [x] `encodeErrorResponse(String message)` (later: `ErrorCode`, then message)
+- [x] `encodeErrorResponse(ErrorCode errorCode, String message)`
 
 ### 4. Socket helpers (`common.protocol.FrameIO`)
 - [x] `readFrame(ReadableByteChannel)`: read the 4-byte size, check `0 < size <= MAX_FRAME_SIZE`,

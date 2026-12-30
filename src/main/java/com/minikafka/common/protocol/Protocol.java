@@ -3,6 +3,7 @@ package com.minikafka.common.protocol;
 import com.minikafka.common.model.BrokerInfo;
 import com.minikafka.common.model.CreateTopicRequest;
 import com.minikafka.common.model.CreateTopicResult;
+import com.minikafka.common.model.ErrorCode;
 import com.minikafka.common.model.FetchRequest;
 import com.minikafka.common.model.FetchResult;
 import com.minikafka.common.model.MetadataResult;
@@ -269,12 +270,13 @@ public final class Protocol {
     }
 
     /**
-     * Encodes an {@link #ERROR_RESPONSE}: a UTF-8 error message.
+     * Encodes an {@link #ERROR_RESPONSE}: a short error code, then a UTF-8 error message.
      * Every response decoder recognises it in place of its normal response.
      */
-    public static ByteBuffer encodeErrorResponse(String message) {
-        ByteBuffer buffer = ByteBuffer.allocate(Byte.BYTES + stringSize(message));
+    public static ByteBuffer encodeErrorResponse(ErrorCode errorCode, String message) {
+        ByteBuffer buffer = ByteBuffer.allocate(Byte.BYTES + Short.BYTES + stringSize(message));
         buffer.put(ERROR_RESPONSE);
+        buffer.putShort(errorCode.getCode());
         writeString(buffer, message);
         buffer.flip();
         return buffer;
@@ -291,26 +293,29 @@ public final class Protocol {
         byte responseType = buffer.get();
         if (responseType != PRODUCE_RESPONSE) {
             if (responseType == ERROR_RESPONSE) {
-                String errorMessage = readString(buffer);
-                return new ProduceResult(-1, errorMessage);
+                ErrorCode errorCode = readErrorCode(buffer);
+                return new ProduceResult(-1, errorCode, readString(buffer));
             }
-            return new ProduceResult(-1, "Invalid response type");
+            return new ProduceResult(-1, ErrorCode.UNKNOWN, "Invalid response type");
         }
 
         long offset = buffer.getLong();
         byte status = buffer.get();
 
-        return new ProduceResult(offset, status == STATUS_OK ? null : "produce failed");
+        if (status != STATUS_OK) {
+            return new ProduceResult(offset, ErrorCode.UNKNOWN, "produce failed");
+        }
+        return new ProduceResult(offset, null, null);
     }
 
     public static FetchResult decodeFetchResponse(ByteBuffer buffer) {
         byte responseType = buffer.get();
         if (responseType != FETCH_RESPONSE) {
             if (responseType == ERROR_RESPONSE) {
-                String error = readString(buffer);
-                return new FetchResult(-1, new byte[0][], error);
+                ErrorCode errorCode = readErrorCode(buffer);
+                return new FetchResult(-1, new byte[0][], errorCode, readString(buffer));
             }
-            return new FetchResult(-1, new byte[0][], "Invalid response type");
+            return new FetchResult(-1, new byte[0][], ErrorCode.UNKNOWN, "Invalid response type");
         }
 
         long baseOffset = buffer.getLong();
@@ -320,17 +325,17 @@ public final class Protocol {
         for (int i = 0; i < messageCount; i++) {
             messages[i] = readBytes(buffer);
         }
-        return new FetchResult(baseOffset, messages, null);
+        return new FetchResult(baseOffset, messages, null, null);
     }
 
     public static MetadataResult decodeMetadataResponse(ByteBuffer buffer) {
         byte responseType = buffer.get();
         if (responseType != METADATA_RESPONSE) {
             if (responseType == ERROR_RESPONSE) {
-                String error = readString(buffer);
-                return new MetadataResult(new ArrayList<>(), new ArrayList<>(), error);
+                ErrorCode errorCode = readErrorCode(buffer);
+                return new MetadataResult(new ArrayList<>(), new ArrayList<>(), errorCode, readString(buffer));
             }
-            return new MetadataResult(new ArrayList<>(), new ArrayList<>(), "Invalid response type");
+            return new MetadataResult(new ArrayList<>(), new ArrayList<>(), ErrorCode.UNKNOWN, "Invalid response type");
         }
 
         // Parse broker info
@@ -372,20 +377,24 @@ public final class Protocol {
             topics.add(new TopicMetadata(topicName, partitions));
         }
 
-        return new MetadataResult(brokers, topics, null);
+        return new MetadataResult(brokers, topics, null, null);
     }
 
     public static CreateTopicResult decodeCreateTopicResponse(ByteBuffer buffer) {
         byte responseType = buffer.get();
         if (responseType != CREATE_TOPIC_RESPONSE) {
             if (responseType == ERROR_RESPONSE) {
-                return new CreateTopicResult(readString(buffer));
+                ErrorCode errorCode = readErrorCode(buffer);
+                return new CreateTopicResult(errorCode, readString(buffer));
             }
-            return new CreateTopicResult("Invalid response type");
+            return new CreateTopicResult(ErrorCode.UNKNOWN, "Invalid response type");
         }
 
         byte status = buffer.get();
-        return new CreateTopicResult(status == STATUS_OK ? null : "create topic failed");
+        if (status != STATUS_OK) {
+            return new CreateTopicResult(ErrorCode.UNKNOWN, "create topic failed");
+        }
+        return new CreateTopicResult(null, null);
     }
 
     // ---------------------------------------------------------------------
@@ -435,6 +444,11 @@ public final class Protocol {
         byte[] bytes = new byte[length];
         buffer.get(bytes);
         return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    /** Reads the short error code at the start of an error response. */
+    private static ErrorCode readErrorCode(ByteBuffer buffer) {
+        return ErrorCode.fromCode(buffer.getShort());
     }
 
     /** Reads an int length prefix followed by that many raw bytes. */

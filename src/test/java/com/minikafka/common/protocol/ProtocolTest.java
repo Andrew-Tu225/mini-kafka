@@ -3,6 +3,7 @@ package com.minikafka.common.protocol;
 import com.minikafka.common.model.BrokerInfo;
 import com.minikafka.common.model.CreateTopicRequest;
 import com.minikafka.common.model.CreateTopicResult;
+import com.minikafka.common.model.ErrorCode;
 import com.minikafka.common.model.FetchRequest;
 import com.minikafka.common.model.FetchResult;
 import com.minikafka.common.model.MetadataResult;
@@ -298,19 +299,57 @@ class ProtocolTest {
 
         @Test
         void errorResponseIsRecognisedByEveryDecoder() {
+            ErrorCode code = ErrorCode.UNKNOWN_TOPIC;
             String error = "Unknown topic: café";
 
-            assertEquals(error, Protocol.decodeProduceResponse(Protocol.encodeErrorResponse(error)).getError());
-            assertEquals(error, Protocol.decodeFetchResponse(Protocol.encodeErrorResponse(error)).getError());
-            assertEquals(error, Protocol.decodeMetadataResponse(Protocol.encodeErrorResponse(error)).getError());
-            assertEquals(error, Protocol.decodeCreateTopicResponse(Protocol.encodeErrorResponse(error)).getError());
+            ProduceResult produce = Protocol.decodeProduceResponse(Protocol.encodeErrorResponse(code, error));
+            assertFalse(produce.isSuccess());
+            assertEquals(code, produce.getErrorCode());
+            assertEquals(error, produce.getError());
+
+            FetchResult fetch = Protocol.decodeFetchResponse(Protocol.encodeErrorResponse(code, error));
+            assertFalse(fetch.isSuccess());
+            assertEquals(code, fetch.getErrorCode());
+            assertEquals(error, fetch.getError());
+
+            MetadataResult metadata = Protocol.decodeMetadataResponse(Protocol.encodeErrorResponse(code, error));
+            assertFalse(metadata.isSuccess());
+            assertEquals(code, metadata.getErrorCode());
+            assertEquals(error, metadata.getError());
+
+            CreateTopicResult create = Protocol.decodeCreateTopicResponse(Protocol.encodeErrorResponse(code, error));
+            assertFalse(create.isSuccess());
+            assertEquals(code, create.getErrorCode());
+            assertEquals(error, create.getError());
+        }
+
+        @Test
+        void everyErrorCodeSurvivesARoundTrip() {
+            for (ErrorCode code : ErrorCode.values()) {
+                ByteBuffer buf = Protocol.encodeErrorResponse(code, "failed");
+
+                assertEquals(code, Protocol.decodeProduceResponse(buf).getErrorCode());
+                assertFalse(buf.hasRemaining());
+            }
+        }
+
+        @Test
+        void unrecognisedErrorCodeBecomesUnknown() {
+            ByteBuffer buf = Protocol.encodeErrorResponse(ErrorCode.NOT_LEADER, "from a newer broker");
+            buf.putShort(Byte.BYTES, (short) 999); // overwrite the code, just after the type byte
+
+            ProduceResult result = Protocol.decodeProduceResponse(buf);
+
+            assertEquals(ErrorCode.UNKNOWN, result.getErrorCode());
+            assertEquals("from a newer broker", result.getError());
         }
 
         @Test
         void stringTooLongForShortLengthIsRejected() {
             String tooLong = "x".repeat(Short.MAX_VALUE + 1);
 
-            assertThrows(IllegalArgumentException.class, () -> Protocol.encodeErrorResponse(tooLong));
+            assertThrows(IllegalArgumentException.class,
+                    () -> Protocol.encodeErrorResponse(ErrorCode.UNKNOWN, tooLong));
         }
     }
 }

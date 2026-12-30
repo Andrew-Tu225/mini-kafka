@@ -6,11 +6,13 @@ package com.minikafka.common.model;
 public class FetchResult {
     private final long baseOffset;
     private final byte[][] messages;
+    private final ErrorCode errorCode;
     private final String error;
 
-    public FetchResult(long baseOffset, byte[][] messages, String error) {
+    public FetchResult(long baseOffset, byte[][] messages, ErrorCode errorCode, String error) {
         this.baseOffset = baseOffset;
         this.messages = messages;
+        this.errorCode = errorCode;
         this.error = error;
     }
 
@@ -35,11 +37,17 @@ public class FetchResult {
         return messages.length;
     }
 
+    /** Why the operation failed, or null on success. */
+    public ErrorCode getErrorCode() {
+        return errorCode;
+    }
+
+    /** A human-readable description of the failure, or null on success. */
     public String getError() {
         return error;
     }
 
     public boolean isSuccess() {
-        return error == null;
+        return errorCode == null;
     }
 }
