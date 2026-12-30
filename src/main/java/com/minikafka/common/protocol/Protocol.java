@@ -1,13 +1,27 @@
 package com.minikafka.common.protocol;
 
-import com.minikafka.common.model.*;
+import com.minikafka.common.model.BrokerInfo;
+import com.minikafka.common.model.CreateTopicRequest;
+import com.minikafka.common.model.CreateTopicResult;
+import com.minikafka.common.model.FetchRequest;
+import com.minikafka.common.model.FetchResult;
+import com.minikafka.common.model.MetadataResult;
+import com.minikafka.common.model.PartitionMetadata;
+import com.minikafka.common.model.ProduceRequest;
+import com.minikafka.common.model.ProduceResult;
+import com.minikafka.common.model.ReplicateRequest;
+import com.minikafka.common.model.TopicMetadata;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
-public class Protocol {
+/**
+ * The mini-kafka wire format: message type constants, and an encoder and decoder for each message.
+ * An encoder and its decoder must handle the same fields in the same order.
+ */
+public final class Protocol {
 
     // Client request types
     public static final byte PRODUCE = 0x01;
@@ -27,88 +41,256 @@ public class Protocol {
     public static final byte REPLICATE_ACK = 0x22;
     public static final byte TOPIC_NOTIFICATION = 0x23;
 
-    public static ByteBuffer encodeProduceRequest(String topic, int partition, byte[] messages) {
-        byte[] topicBytes = topic.getBytes(StandardCharsets.UTF_8);
+    /** Status byte in produce and create-topic responses: the operation succeeded. */
+    public static final byte STATUS_OK = 0;
+
+    private Protocol() {
+    }
+
+    // ---------------------------------------------------------------------
+    // Request encoders (client side)
+    // ---------------------------------------------------------------------
+
+    public static ByteBuffer encodeProduceRequest(String topic, int partition, byte[] message) {
         ByteBuffer buffer = ByteBuffer.allocate(
-                Byte.BYTES + Short.BYTES + topicBytes.length + Integer.BYTES + Integer.BYTES + messages.length
-        );
+                Byte.BYTES + stringSize(topic) + Integer.BYTES + Integer.BYTES + message.length);
         buffer.put(PRODUCE);
-        buffer.putShort((short) topicBytes.length);
-        buffer.put(topicBytes);
+        writeString(buffer, topic);
         buffer.putInt(partition);
-        buffer.putInt(messages.length);
-        buffer.put(messages);
+        buffer.putInt(message.length);
+        buffer.put(message);
         buffer.flip();
         return buffer;
     }
 
-    public static ByteBuffer encodeFetchRequest(String topic, int partition, long offset, int maxByte) {
-        byte[] topicBuffer = topic.getBytes(StandardCharsets.UTF_8);
+    public static ByteBuffer encodeFetchRequest(String topic, int partition, long offset, int maxBytes) {
         ByteBuffer buffer = ByteBuffer.allocate(
-                Byte.BYTES + Short.BYTES + topicBuffer.length + Integer.BYTES + Long.BYTES + Integer.BYTES
-        );
+                Byte.BYTES + stringSize(topic) + Integer.BYTES + Long.BYTES + Integer.BYTES);
         buffer.put(FETCH);
-        buffer.putShort((short) topicBuffer.length);
-        buffer.put(topicBuffer);
+        writeString(buffer, topic);
         buffer.putInt(partition);
         buffer.putLong(offset);
-        buffer.putInt(maxByte);
+        buffer.putInt(maxBytes);
         buffer.flip();
         return buffer;
     }
 
     public static ByteBuffer encodeMetadataRequest() {
-        ByteBuffer buffer = ByteBuffer.allocate(1);
+        ByteBuffer buffer = ByteBuffer.allocate(Byte.BYTES);
         buffer.put(METADATA);
         buffer.flip();
         return buffer;
     }
 
     public static ByteBuffer encodeCreateTopicRequest(String topic, int numPartitions, short replicationFactor) {
-        byte[] topicBuffer = topic.getBytes(StandardCharsets.UTF_8);
         ByteBuffer buffer = ByteBuffer.allocate(
-                Byte.BYTES + Short.BYTES + topicBuffer.length + Integer.BYTES + Short.BYTES
-        );
+                Byte.BYTES + stringSize(topic) + Integer.BYTES + Short.BYTES);
         buffer.put(CREATE_TOPIC);
-        buffer.putShort((short) topicBuffer.length);
-        buffer.put(topicBuffer);
+        writeString(buffer, topic);
         buffer.putInt(numPartitions);
         buffer.putShort(replicationFactor);
         buffer.flip();
         return buffer;
     }
 
-    public static ByteBuffer encodeReplicationRequest(String topic, int numPartitions, long offset, byte[] messages) {
-        byte[] topicBytes = topic.getBytes(StandardCharsets.UTF_8);
+    public static ByteBuffer encodeReplicationRequest(String topic, int partition, long offset, byte[] message) {
         ByteBuffer buffer = ByteBuffer.allocate(
-                Byte.BYTES + Short.BYTES + topicBytes.length + Integer.BYTES + Long.BYTES + Integer.BYTES + messages.length
-        );
+                Byte.BYTES + stringSize(topic) + Integer.BYTES + Long.BYTES + Integer.BYTES + message.length);
         buffer.put(REPLICATE);
-        buffer.putShort((short) topicBytes.length);
-        buffer.put(topicBytes);
-        buffer.putInt(numPartitions);
+        writeString(buffer, topic);
+        buffer.putInt(partition);
         buffer.putLong(offset);
-        buffer.putInt(messages.length);
-        buffer.put(messages);
+        buffer.putInt(message.length);
+        buffer.put(message);
         buffer.flip();
         return buffer;
     }
 
     public static ByteBuffer encodeTopicNotification(String topic) {
-        byte[] topicBytes = topic.getBytes(StandardCharsets.UTF_8);
-        ByteBuffer buffer = ByteBuffer.allocate(
-                Byte.BYTES + Short.BYTES + topicBytes.length);
+        ByteBuffer buffer = ByteBuffer.allocate(Byte.BYTES + stringSize(topic));
         buffer.put(TOPIC_NOTIFICATION);
-        buffer.putShort((short) topicBytes.length);
-        buffer.put(topicBytes);
+        writeString(buffer, topic);
         buffer.flip();
         return buffer;
     }
 
+    // ---------------------------------------------------------------------
+    // Request decoders (server side)
+    //
+    // The broker's dispatcher reads the request type byte to pick a decoder, so
+    // each decoder starts at the first field after it. METADATA has no decoder:
+    // the type byte is the whole request.
+    //
+    // Malformed input throws IllegalArgumentException or BufferUnderflowException.
+    // ---------------------------------------------------------------------
+
+    /** Decodes the body of a {@link #PRODUCE} request: topic, partition, message. */
+    public static ProduceRequest decodeProduceRequest(ByteBuffer buffer) {
+        String topic = readString(buffer);
+        int partition = buffer.getInt();
+        byte[] message = readBytes(buffer);
+        return new ProduceRequest(topic, partition, message);
+    }
+
+    /** Decodes the body of a {@link #FETCH} request: topic, partition, offset, maxBytes. */
+    public static FetchRequest decodeFetchRequest(ByteBuffer buffer) {
+        String topic = readString(buffer);
+        int partition = buffer.getInt();
+        long offset = buffer.getLong();
+        int maxBytes = buffer.getInt();
+        return new FetchRequest(topic, partition, offset, maxBytes);
+    }
+
+    /** Decodes the body of a {@link #CREATE_TOPIC} request: topic, numPartitions, replicationFactor. */
+    public static CreateTopicRequest decodeCreateTopicRequest(ByteBuffer buffer) {
+        String topic = readString(buffer);
+        int numPartitions = buffer.getInt();
+        short replicationFactor = buffer.getShort();
+        return new CreateTopicRequest(topic, numPartitions, replicationFactor);
+    }
+
+    /** Decodes the body of a {@link #REPLICATE} request: topic, partition, offset, message. */
+    public static ReplicateRequest decodeReplicationRequest(ByteBuffer buffer) {
+        String topic = readString(buffer);
+        int partition = buffer.getInt();
+        long offset = buffer.getLong();
+        byte[] message = readBytes(buffer);
+        return new ReplicateRequest(topic, partition, offset, message);
+    }
+
+    /** Decodes the body of a {@link #TOPIC_NOTIFICATION}: the topic name. */
+    public static String decodeTopicNotification(ByteBuffer buffer) {
+        return readString(buffer);
+    }
+
+    // ---------------------------------------------------------------------
+    // Response encoders (server side)
+    // ---------------------------------------------------------------------
+
+    /**
+     * Encodes a {@link #PRODUCE_RESPONSE}: the offset the message was written at, then a status byte.
+     * Read by {@link #decodeProduceResponse}.
+     */
+    public static ByteBuffer encodeProduceResponse(long offset, byte status) {
+        ByteBuffer buffer = ByteBuffer.allocate(Byte.BYTES + Long.BYTES + Byte.BYTES);
+        buffer.put(PRODUCE_RESPONSE);
+        buffer.putLong(offset);
+        buffer.put(status);
+        buffer.flip();
+        return buffer;
+    }
+
+    /**
+     * Encodes a {@link #FETCH_RESPONSE}: the base offset, a message count, then each message as an
+     * int length and its bytes. Messages must be contiguous: message i is at baseOffset + i.
+     * With no messages, baseOffset is the offset the client should fetch from next.
+     * Read by {@link #decodeFetchResponse}.
+     */
+    public static ByteBuffer encodeFetchResponse(long baseOffset, byte[][] messages) {
+        int size = Byte.BYTES + Long.BYTES + Integer.BYTES;
+        for (byte[] message : messages) {
+            size += Integer.BYTES + message.length;
+        }
+
+        ByteBuffer buffer = ByteBuffer.allocate(size);
+        buffer.put(FETCH_RESPONSE);
+        buffer.putLong(baseOffset);
+        buffer.putInt(messages.length);
+        for (byte[] message : messages) {
+            buffer.putInt(message.length);
+            buffer.put(message);
+        }
+        buffer.flip();
+        return buffer;
+    }
+
+    /**
+     * Encodes a {@link #METADATA_RESPONSE}:
+     * <pre>
+     * brokerCount, then per broker:       id, host, port
+     * topicCount,  then per topic:        name, partitionCount,
+     *              then per partition:    id, leader, replicaCount, replica ids
+     * </pre>
+     * Read by {@link #decodeMetadataResponse}.
+     */
+    public static ByteBuffer encodeMetadataResponse(List<BrokerInfo> brokers, List<TopicMetadata> topics) {
+        // resolve the byte size needed to allocate
+        int size = Byte.BYTES + Integer.BYTES;
+        for (BrokerInfo broker : brokers) {
+            size += Integer.BYTES + stringSize(broker.getHost()) + Integer.BYTES;
+        }
+        size += Integer.BYTES;
+        for (TopicMetadata topic : topics) {
+            size += stringSize(topic.getName()) + Integer.BYTES;
+            for (PartitionMetadata partition : topic.getPartitions()) {
+                size += 3 * Integer.BYTES + partition.getReplicas().size() * Integer.BYTES;
+            }
+        }
+
+        // write the fields in the order the decoder reads them.
+        ByteBuffer buffer = ByteBuffer.allocate(size);
+        buffer.put(METADATA_RESPONSE);
+
+        buffer.putInt(brokers.size());
+        for (BrokerInfo broker : brokers) {
+            buffer.putInt(broker.getId());
+            writeString(buffer, broker.getHost());
+            buffer.putInt(broker.getPort());
+        }
+
+        buffer.putInt(topics.size());
+        for (TopicMetadata topic : topics) {
+            writeString(buffer, topic.getName());
+            buffer.putInt(topic.getPartitions().size());
+            for (PartitionMetadata partition : topic.getPartitions()) {
+                buffer.putInt(partition.getId());
+                buffer.putInt(partition.getLeader());
+                buffer.putInt(partition.getReplicas().size());
+                for (int replicaId : partition.getReplicas()) {
+                    buffer.putInt(replicaId);
+                }
+            }
+        }
+        buffer.flip();
+        return buffer;
+    }
+
+    /**
+     * Encodes a {@link #CREATE_TOPIC_RESPONSE}: a status byte.
+     * To say why a topic was not created, send {@link #encodeErrorResponse} instead.
+     * Read by {@link #decodeCreateTopicResponse}.
+     */
+    public static ByteBuffer encodeCreateTopicResponse(byte status) {
+        ByteBuffer buffer = ByteBuffer.allocate(Byte.BYTES + Byte.BYTES);
+        buffer.put(CREATE_TOPIC_RESPONSE);
+        buffer.put(status);
+        buffer.flip();
+        return buffer;
+    }
+
+    /**
+     * Encodes an {@link #ERROR_RESPONSE}: a UTF-8 error message.
+     * Every response decoder recognises it in place of its normal response.
+     */
+    public static ByteBuffer encodeErrorResponse(String message) {
+        ByteBuffer buffer = ByteBuffer.allocate(Byte.BYTES + stringSize(message));
+        buffer.put(ERROR_RESPONSE);
+        writeString(buffer, message);
+        buffer.flip();
+        return buffer;
+    }
+
+    // ---------------------------------------------------------------------
+    // Response decoders (client side)
+    //
+    // Unlike the request decoders, these read the type byte themselves, because
+    // any response can be an ERROR_RESPONSE instead of the expected type.
+    // ---------------------------------------------------------------------
+
     public static ProduceResult decodeProduceResponse(ByteBuffer buffer) {
-        byte requestType = buffer.get();
-        if (requestType != PRODUCE_RESPONSE) {
-            if (requestType == ERROR_RESPONSE) {
+        byte responseType = buffer.get();
+        if (responseType != PRODUCE_RESPONSE) {
+            if (responseType == ERROR_RESPONSE) {
                 String errorMessage = readString(buffer);
                 return new ProduceResult(-1, errorMessage);
             }
@@ -118,26 +300,27 @@ public class Protocol {
         long offset = buffer.getLong();
         byte status = buffer.get();
 
-        return new ProduceResult(offset, status == 0 ? null : "produce failed");
+        return new ProduceResult(offset, status == STATUS_OK ? null : "produce failed");
     }
 
     public static FetchResult decodeFetchResponse(ByteBuffer buffer) {
-        byte requestType = buffer.get();
-        if (requestType != FETCH_RESPONSE) {
-            if (requestType == ERROR_RESPONSE) {
+        byte responseType = buffer.get();
+        if (responseType != FETCH_RESPONSE) {
+            if (responseType == ERROR_RESPONSE) {
                 String error = readString(buffer);
-                return new FetchResult(new byte[0][], error);
+                return new FetchResult(-1, new byte[0][], error);
             }
-            return new FetchResult(new byte[0][], "Invalid response type");
+            return new FetchResult(-1, new byte[0][], "Invalid response type");
         }
 
+        long baseOffset = buffer.getLong();
         int messageCount = readCount(buffer, Integer.BYTES);
         byte[][] messages = new byte[messageCount][];
 
         for (int i = 0; i < messageCount; i++) {
             messages[i] = readBytes(buffer);
         }
-        return new FetchResult(messages, null);
+        return new FetchResult(baseOffset, messages, null);
     }
 
     public static MetadataResult decodeMetadataResponse(ByteBuffer buffer) {
@@ -192,6 +375,24 @@ public class Protocol {
         return new MetadataResult(brokers, topics, null);
     }
 
+    public static CreateTopicResult decodeCreateTopicResponse(ByteBuffer buffer) {
+        byte responseType = buffer.get();
+        if (responseType != CREATE_TOPIC_RESPONSE) {
+            if (responseType == ERROR_RESPONSE) {
+                return new CreateTopicResult(readString(buffer));
+            }
+            return new CreateTopicResult("Invalid response type");
+        }
+
+        byte status = buffer.get();
+        return new CreateTopicResult(status == STATUS_OK ? null : "create topic failed");
+    }
+
+    // ---------------------------------------------------------------------
+    // Framing
+    // ---------------------------------------------------------------------
+
+    /** Prefixes a payload with its size as a 4-byte int, ready to send. */
     public static ByteBuffer frame(ByteBuffer payload) {
         ByteBuffer buffer = ByteBuffer.allocate(Integer.BYTES + payload.remaining());
         buffer.putInt(payload.remaining());
@@ -201,55 +402,29 @@ public class Protocol {
     }
 
     // ---------------------------------------------------------------------
-    // Request decoders (server side).
-    //
-    // Convention: the broker's dispatcher reads the request type byte to pick
-    // a decoder, so each decoder starts at the first field after it. Each one
-    // reads the same fields, in the same order, as its encoder writes them.
-    // Malformed input throws IllegalArgumentException or BufferUnderflowException.
+    // Helpers
     // ---------------------------------------------------------------------
 
-    /** Decodes the body of a {@link #PRODUCE} request: topic, partition, message. */
-    public static ProduceRequest decodeProduceRequest(ByteBuffer buffer) {
-        String topic = readString(buffer);
-        int partition = buffer.getInt();
-        byte[] message = readBytes(buffer);
-        return new ProduceRequest(topic, partition, message);
+    /** Writes a short length prefix followed by the string's UTF-8 bytes. The inverse of {@link #readString}. */
+    private static void writeString(ByteBuffer buffer, String value) {
+        byte[] bytes = utf8(value);
+        buffer.putShort((short) bytes.length);
+        buffer.put(bytes);
     }
 
-    /** Decodes the body of a {@link #FETCH} request: topic, partition, offset, maxBytes. */
-    public static FetchRequest decodeFetchRequest(ByteBuffer buffer) {
-        String topic = readString(buffer);
-        int partition = buffer.getInt();
-        long offset = buffer.getLong();
-        int maxBytes = buffer.getInt();
-        return new FetchRequest(topic, partition, offset, maxBytes);
+    /** The number of bytes {@link #writeString} will write for this string. */
+    private static int stringSize(String value) {
+        return Short.BYTES + utf8(value).length;
     }
 
-    /** Decodes the body of a {@link #CREATE_TOPIC} request: topic, numPartitions, replicationFactor. */
-    public static CreateTopicRequest decodeCreateTopicRequest(ByteBuffer buffer) {
-        String topic = readString(buffer);
-        int numPartitions = buffer.getInt();
-        short replicationFactor = buffer.getShort();
-        return new CreateTopicRequest(topic, numPartitions, replicationFactor);
+    /** UTF-8 bytes of a string, rejecting ones too long for a short length prefix. */
+    private static byte[] utf8(String value) {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > Short.MAX_VALUE) {
+            throw new IllegalArgumentException("String too long for the protocol: " + bytes.length + " bytes");
+        }
+        return bytes;
     }
-
-    /** Decodes the body of a {@link #REPLICATE} request: topic, partition, offset, message. */
-    public static ReplicateRequest decodeReplicationRequest(ByteBuffer buffer) {
-        String topic = readString(buffer);
-        int partition = buffer.getInt();
-        long offset = buffer.getLong();
-        byte[] message = readBytes(buffer);
-        return new ReplicateRequest(topic, partition, offset, message);
-    }
-
-    /** Decodes the body of a {@link #TOPIC_NOTIFICATION}: the topic name. */
-    public static String decodeTopicNotification(ByteBuffer buffer) {
-        return readString(buffer);
-    }
-
-    // METADATA requests have no body: the type byte is the whole request.
-
 
     /** Reads a short length prefix followed by that many UTF-8 bytes. */
     private static String readString(ByteBuffer buffer) {

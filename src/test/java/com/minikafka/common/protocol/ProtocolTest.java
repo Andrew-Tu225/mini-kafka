@@ -1,15 +1,22 @@
 package com.minikafka.common.protocol;
 
+import com.minikafka.common.model.BrokerInfo;
 import com.minikafka.common.model.CreateTopicRequest;
+import com.minikafka.common.model.CreateTopicResult;
 import com.minikafka.common.model.FetchRequest;
+import com.minikafka.common.model.FetchResult;
+import com.minikafka.common.model.MetadataResult;
+import com.minikafka.common.model.PartitionMetadata;
 import com.minikafka.common.model.ProduceRequest;
 import com.minikafka.common.model.ProduceResult;
 import com.minikafka.common.model.ReplicateRequest;
+import com.minikafka.common.model.TopicMetadata;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -159,8 +166,9 @@ class ProtocolTest {
 
         @Test
         void hugeElementCountInFetchResponse() {
-            ByteBuffer buf = ByteBuffer.allocate(Byte.BYTES + Integer.BYTES)
+            ByteBuffer buf = ByteBuffer.allocate(Byte.BYTES + Long.BYTES + Integer.BYTES)
                     .put(Protocol.FETCH_RESPONSE)
+                    .putLong(0L)                // base offset
                     .putInt(Integer.MAX_VALUE)  // message count with no messages behind it
                     .flip();
 
@@ -168,35 +176,141 @@ class ProtocolTest {
         }
     }
 
-    /**
-     * There are no response encoders yet, so these build the response bytes by hand.
-     * Replace them with round trips once encodeProduceResponse etc. exist.
-     */
     @Nested
-    class ResponseDecoders {
+    class ResponseRoundTrips {
 
         @Test
         void produceSuccess() {
-            ByteBuffer buf = ByteBuffer.allocate(Byte.BYTES + Long.BYTES + Byte.BYTES)
-                    .put(Protocol.PRODUCE_RESPONSE).putLong(42L).put((byte) 0).flip();
+            ByteBuffer buf = Protocol.encodeProduceResponse(42L, Protocol.STATUS_OK);
 
             ProduceResult result = Protocol.decodeProduceResponse(buf);
 
             assertTrue(result.isSuccess());
             assertEquals(42L, result.getOffset());
             assertNull(result.getError());
+            assertFalse(buf.hasRemaining(), "decoder should consume the whole response");
         }
 
         @Test
-        void errorResponseCarriesTheMessage() {
-            byte[] error = "Unknown topic: café".getBytes(StandardCharsets.UTF_8);
-            ByteBuffer buf = ByteBuffer.allocate(Byte.BYTES + Short.BYTES + error.length)
-                    .put(Protocol.ERROR_RESPONSE).putShort((short) error.length).put(error).flip();
-
-            ProduceResult result = Protocol.decodeProduceResponse(buf);
+        void produceWithFailureStatus() {
+            ProduceResult result = Protocol.decodeProduceResponse(Protocol.encodeProduceResponse(7L, (byte) 1));
 
             assertFalse(result.isSuccess());
-            assertEquals("Unknown topic: café", result.getError());
+        }
+
+        @Test
+        void fetch() {
+            byte[][] messages = {BINARY_MESSAGE, new byte[0], "hello".getBytes(StandardCharsets.UTF_8)};
+            ByteBuffer buf = Protocol.encodeFetchResponse(1L << 40, messages);
+
+            FetchResult result = Protocol.decodeFetchResponse(buf);
+
+            assertTrue(result.isSuccess());
+            assertEquals(1L << 40, result.getBaseOffset());
+            assertEquals((1L << 40) + 3, result.getNextOffset());
+            assertEquals(3, result.getMessageCount());
+            for (int i = 0; i < messages.length; i++) {
+                assertArrayEquals(messages[i], result.getMessages()[i], "message " + i);
+            }
+            assertFalse(buf.hasRemaining());
+        }
+
+        @Test
+        void fetchWithNoMessages() {
+            ByteBuffer buf = Protocol.encodeFetchResponse(5L, new byte[0][]);
+
+            FetchResult result = Protocol.decodeFetchResponse(buf);
+
+            assertTrue(result.isSuccess());
+            assertEquals(5L, result.getNextOffset(), "a caught-up client should stay at the same offset");
+            assertEquals(0, result.getMessageCount());
+            assertFalse(buf.hasRemaining());
+        }
+
+        @Test
+        void metadata() {
+            List<BrokerInfo> brokers = List.of(
+                    new BrokerInfo(1, "localhost", 9091),
+                    new BrokerInfo(2, "broker-二.example", 9092));
+            List<TopicMetadata> topics = List.of(
+                    new TopicMetadata(TOPIC, List.of(
+                            new PartitionMetadata(0, 1, List.of(1, 2)),
+                            new PartitionMetadata(1, 2, List.of(2, 1)))),
+                    new TopicMetadata("empty-topic", List.of()));
+            ByteBuffer buf = Protocol.encodeMetadataResponse(brokers, topics);
+
+            MetadataResult result = Protocol.decodeMetadataResponse(buf);
+
+            assertTrue(result.isSuccess());
+            assertEquals(2, result.getBrokers().size());
+            for (int i = 0; i < brokers.size(); i++) {
+                BrokerInfo expected = brokers.get(i);
+                BrokerInfo actual = result.getBrokers().get(i);
+                assertEquals(expected.getId(), actual.getId());
+                assertEquals(expected.getHost(), actual.getHost());
+                assertEquals(expected.getPort(), actual.getPort());
+            }
+
+            assertEquals(2, result.getTopics().size());
+            TopicMetadata topic = result.getTopics().get(0);
+            assertEquals(TOPIC, topic.getName());
+            assertEquals(2, topic.getPartitions().size());
+            PartitionMetadata p1 = topic.getPartitions().get(1);
+            assertEquals(1, p1.getId());
+            assertEquals(2, p1.getLeader());
+            assertEquals(List.of(2, 1), p1.getReplicas());
+
+            assertEquals("empty-topic", result.getTopics().get(1).getName());
+            assertTrue(result.getTopics().get(1).getPartitions().isEmpty());
+            assertFalse(buf.hasRemaining());
+        }
+
+        @Test
+        void metadataForEmptyCluster() {
+            ByteBuffer buf = Protocol.encodeMetadataResponse(List.of(), List.of());
+
+            MetadataResult result = Protocol.decodeMetadataResponse(buf);
+
+            assertTrue(result.isSuccess());
+            assertTrue(result.getBrokers().isEmpty());
+            assertTrue(result.getTopics().isEmpty());
+            assertFalse(buf.hasRemaining());
+        }
+
+        @Test
+        void createTopicSuccess() {
+            ByteBuffer buf = Protocol.encodeCreateTopicResponse(Protocol.STATUS_OK);
+
+            CreateTopicResult result = Protocol.decodeCreateTopicResponse(buf);
+
+            assertTrue(result.isSuccess());
+            assertNull(result.getError());
+            assertFalse(buf.hasRemaining());
+        }
+
+        @Test
+        void createTopicWithFailureStatus() {
+            CreateTopicResult result =
+                    Protocol.decodeCreateTopicResponse(Protocol.encodeCreateTopicResponse((byte) 1));
+
+            assertFalse(result.isSuccess());
+        }
+
+        @Test
+        void errorResponseIsRecognisedByEveryDecoder() {
+            String error = "Unknown topic: café";
+
+            assertEquals(error, Protocol.decodeProduceResponse(Protocol.encodeErrorResponse(error)).getError());
+            assertEquals(error, Protocol.decodeFetchResponse(Protocol.encodeErrorResponse(error)).getError());
+            assertEquals(error, Protocol.decodeMetadataResponse(Protocol.encodeErrorResponse(error)).getError());
+            assertEquals(error, Protocol.decodeCreateTopicResponse(Protocol.encodeErrorResponse(error)).getError());
+        }
+
+        @Test
+        void stringTooLongForShortLengthIsRejected() {
+            String tooLong = "x".repeat(Short.MAX_VALUE + 1);
+
+            assertThrows(IllegalArgumentException.class, () -> Protocol.encodeErrorResponse(tooLong));
         }
     }
 }
