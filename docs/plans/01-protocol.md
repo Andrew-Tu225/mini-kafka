@@ -52,11 +52,11 @@ Each one has to write exactly the fields its decoder reads, in the same order.
 - [x] `encodeCreateTopicResponse(byte status)` and `decodeCreateTopicResponse` (failures use `ERROR_RESPONSE`)
 - [x] `encodeErrorResponse(String message)` (later: `ErrorCode`, then message)
 
-### 4. Socket helpers
-- [ ] `readFrame(InputStream / ReadableByteChannel)`: read the 4-byte size, check `0 < size <= MAX_FRAME_SIZE`,
+### 4. Socket helpers (`common.protocol.FrameIO`)
+- [x] `readFrame(ReadableByteChannel)`: read the 4-byte size, check `0 < size <= MAX_FRAME_SIZE`,
       then read exactly `size` bytes, looping until the whole frame has arrived
-- [ ] `send(WritableByteChannel, ByteBuffer payload)`: frame the payload and loop until it's all written
-- [ ] Add a `MAX_FRAME_SIZE` constant (e.g. 16 MiB)
+- [x] `send(WritableByteChannel, ByteBuffer payload)`: frame the payload and loop until it's all written
+- [x] Add a `MAX_FRAME_SIZE` constant (16 MiB)
 
 ### 5. Replication and notification messages (decide with the KRaft plan)
 - `TOPIC_NOTIFICATION` is how the guide's controller tells brokers about new topics. With KRaft, brokers learn
@@ -69,7 +69,7 @@ Each one has to write exactly the fields its decoder reads, in the same order.
 - [x] Round trip for every **request**: `decode(encode(x))` equals `x`
 - [x] Round trip for every **response**
 - [x] Non-ASCII topic names (e.g. `"café"`, `"主题"`) survive a round trip
-- [ ] Empty values: an empty message, zero messages in a fetch, no topics in metadata
+- [x] Empty values: an empty message, zero messages in a fetch, no topics in metadata
 - [x] Corrupt input is rejected: a negative string length, a length past `remaining()`, a huge count
 - [x] `frame()`: the size prefix equals the payload size, and the returned buffer is ready to read
 
